@@ -222,7 +222,7 @@ def resolve_default_option(raw_text):
             root_name = re.escape(parts[0].strip())
             label_name = re.escape(parts[1].strip())
             # Flexible regex for < Root : Label >
-            tag_regex = rf"<\s*{root_name}\s*:\s*{label_name}\s*>"
+            tag_regex = rf"<\s*{root_name}\s*(?::\s*{label_name})?\s*>"
             target_logic = re.sub(tag_regex, replacement, target_logic)
 
     return target_logic
@@ -252,92 +252,56 @@ def parse_ludeme(tokens, symbol_table):
 if __name__ == '__main__':
     # 1. Get the raw text (the full file content)
     full_text = """
-    (game "Bagh Guti" 
+    (game "Cercar La Liebre" 
     (players 2) 
     (equipment { 
-        <Board:type>
-        (piece "Goat" P1 "StepToEmpty")
-        (piece "Tiger" P2 <Tiger:move>)
+        <Board>
+        (piece "Counter" P1 "StepToEmpty") 
+        (piece "Hare" P2 (or <Jump:hare> (if "SameTurn" (move Pass) "StepToEmpty")))
     }) 
-    
     (rules 
         (start { 
-            (place Stack "Goat1" (sites {"B2" "D2" "B4" "D4"}) counts:{5 5 5 5})
-            (place "Tiger2" <Start:tigerSites>)
+            (place "Counter1" (union {(expand (sites Bottom)) (sites {"A3" "E3"})}))
+            (place "Hare2" (centrePoint))
         })
         
-        (play <Tiger:playMove>)
+        (play (forEach Piece)) 
         
-        (end ("NoMovesP2NoPiecesP1"))
+        (end ("NoMovesLossAndLessNumPiecesPlayerLoss" P1 9))
     )
 )
 
 //------------------------------------------------------------------------------
 
-(option "Start Rules" <Start> args:{ <tigerSites> }
-    {
-    (item "Opposite" <(sites {"C1" "C5"})> "Initially, the tigers are placed at opposite sites of the top and the bottom of the board.")* 
-    (item "Center and Top" <(sites {"C3" "C5"})> "Initially, the tigers are placed at the center and at the middle of the top of the board.") 
-})
-
 (option "Board" <Board> args:{ <type> }
     {
-    (item "With Diamond" 
+    (item "Normal" <("AlquerqueBoard" 5 5)> "Played on a Alquerque Board.")* 
+    (item "Less Diagonal" 
         <(board 
-            (makeFaces
-                (remove 
-                    (square 5 diagonals:Alternating)
-                    edges:{
-                    { {0 0} {1 1} }
-                    { {1 1} {2 2} }
-                    { {2 2} {3 3} }
-                    { {3 3} {4 4} }
-                    { {4 0} {3 1} }
-                    { {3 1} {2 2} }
-                    { {2 2} {1 3} }
-                    { {1 3} {0 4} }
-                    }
-                )
+            (remove 
+                (rectangle 5 5 diagonals:Alternating)
+                edges:{ 
+                { {2 0} {1 1} } 
+                { {0 2} {1 1} }
+                { {0 2} {1 3} }
+                { {1 3} {2 4} }
+                { {2 0} {3 1} }
+                { {3 1} {4 2} }
+                { {4 2} {3 3} }
+                { {3 3} {2 4} }
+                }
             ) 
             use:Vertex
-        )> 
-        "Played on a board with the diagonals forming a diamond."
-    )* 
-    (item "Alquerque" <("AlquerqueBoard" 5 5)> "Played on a Alquerque board.") 
-    (item "No diagonal" <(board (square 5) use:Vertex)> "Played on a board with no diagonal.") 
+        )>
+        "Played on a Alquerque Board with less diagonal."
+    ) 
+    (item "No Diagonal" <(board (square 5) use:Vertex)> "Played on a Alquerque Board with no diagonal.") 
 })
 
-(option "Play Rules" <Tiger> args:{ <move> <playMove>}
+(option "Play Rules" <Jump> args:{ <hare> }
     {
-    (item "Multiple hops" 
-        <
-        (or
-            ("StepToEmpty")
-            ("HopSequenceCapture")
-        )
-        > 
-        <
-        (if ("SameTurn")
-            (or
-                (move Pass)
-                ("HopSequenceCaptureAgain")
-            )
-            (forEach Piece top:True)
-        )
-        >
-        "The tiger can jump a sequence of pieces to capture."
-    )*
-    
-    (item "No Multiple hops" 
-        <
-        (or
-            ("StepToEmpty")
-            ("HopCapture")
-        )
-        > 
-        <(forEach Piece top:True)>
-        "The tiger can not jump a sequence of pieces to capture."
-    ) 
+    (item "No multiple hops" <"HopCapture">   "The hare can jump to capture.")* 
+    (item "Multiple hops" <("HopSequenceCapture")> "The hare can jump a sequence of pieces to capture.") 
     }
 )
 """
@@ -383,7 +347,7 @@ if __name__ == '__main__':
             "GameName": game_name,
             "PieceDiversity": count_ludeme(equipment_node, "piece"),
             "CaptureMechanics": count_ludeme(ast_root, ["HopCapture", "HopSequenceCapture"]),
-            "DecisionComplexity": count_ludeme(ast_root, ["if", "or", "forEach", "phase"]), # Added phase
+            "DecisionComplexity": count_ludeme(ast_root, ["if", "or", "forEach", "phase", "nextPhase", "priority"]),
             "WinningConditions": count_ludeme(ast_root, ["result", "end"]),
             "BoardDefinition": count_ludeme(ast_root, board_ludemes) # Use the list here
         }
