@@ -1,60 +1,43 @@
 import re
+
+
 class LudemeNode:
     def __init__(self, name, params=None):
-        self.name = name # For example, hop, slide, marker
-        self.children = [] # List of child nodes
+        self.name = name
+        self.children = []
 
     def __repr__(self, level=0):
-        # This helps us to visualize the tree in the console
         ret = "\t" * level + str(self.name) + "\n"
         for child in self.children:
             ret += child.__repr__(level + 1)
         return ret
 
-"""The Lexer or Tokenizer is the bridge between text file and structured data model
-Since Ludii's syntax is Lisp like, this method must be able to distinguish
-1: ( )
-2: < >
-3: Literals: Words like game or piece, and quoted strings like "Tic-Tac-Toe"
-"""
 
 def tokenize(text):
-    """
-    We want to handle 4 main things
-    1: Quoted strings
-    2: Parentheses
-    3: Option brackets
-    4: Words/Numbers
-    """
-    token_pattern = r'\(|\)|<|>|"[^"]*"|[^\s()<>]+'
-    tokens = re.findall(token_pattern, text)
-    return tokens
+    clean_text = re.sub(r'//.*', '', text)
+    token_pattern = r'\(|\)|<|>|\{|\}|"[^"]*"|[^\s()<>{}]+'
+    return re.findall(token_pattern, clean_text)
 
 
 def count_ludeme(node, target_names):
-    """
-    target_names: can be a single string or a list of strings
-    Example: count_ludeme(node, ["board", "AlquerqueBoard", "Rectangle"])
-    """
     count = 0
     if isinstance(target_names, str):
         target_names = [target_names.lower()]
     else:
         target_names = [t.lower() for t in target_names]
 
+    # Handle split syntax nodes like 'Slide:to' gracefully
     clean_node_name = node.name.strip('"').lower()
 
-    if clean_node_name in target_names:
-        count += 1
+    for target in target_names:
+        if target in clean_node_name:
+            count += 1
+            break
 
     for child in node.children:
         count += count_ludeme(child, target_names)
-
     return count
 
-# Example Usage for F3 (Complexity):
-# captures = count_ludeme(ast_root, "HopCapture")
-# print(f"Complexity Score (Captures): {captures}")
 
 def build_ast(tokens, symbol_table):
     if not tokens:
@@ -62,35 +45,36 @@ def build_ast(tokens, symbol_table):
 
     token = tokens.pop(0)
 
-    # 1. Handle Structural Opening (Parentheses or Braces)
     if token in ('(', '{'):
-        # If it's a brace, the "name" is the brace itself
-        # If it's a parenthesis, the next token is the ludeme name
         is_brace = (token == '{')
+        if not tokens: return None
         node_name = "{" if is_brace else tokens.pop(0)
 
-        # Resolve variables (same as before)
+        if node_name in (')', '}'):
+            return None
+
         clean_name = node_name.strip('"')
         if not is_brace and clean_name in symbol_table:
             inner_tokens = tokenize(symbol_table[clean_name])
             return build_ast(inner_tokens, symbol_table)
 
         root = LudemeNode(node_name)
-
-        # The loop condition: wait for the matching closer
         closer = '}' if is_brace else ')'
 
         while tokens and tokens[0] != closer:
+            if tokens[0] in (')', '}'):
+                tokens.pop(0)
+                continue
             child = build_ast(tokens, symbol_table)
             if child:
                 root.children.append(child)
 
         if tokens:
-            tokens.pop(0)  # Pop the '}' or ')'
+            tokens.pop(0)
         return root
-
-    # 2. Handle Leaf Nodes (Variables or Literals)
     else:
+        if token in (')', '}', '<', '>'):
+            return None
         clean_token = token.strip('"')
         if clean_token in symbol_table:
             inner_tokens = tokenize(symbol_table[clean_token])
@@ -98,107 +82,20 @@ def build_ast(tokens, symbol_table):
         return LudemeNode(token)
 
 
-def inject_options(raw_text):
-    # Find the first item's board and rules
-    # This finds the content between  < > inside the first item
-    item_parts = re.findall(r'<([^>]+)>', raw_text)
-
-    if len(item_parts) >= 2:
-        board_logic = item_parts[0]  # The first <...> is the board
-        rules_logic = item_parts[1]  # The second <...> is the rules
-
-        # Find the game block
-        game_match = re.search(r'\(game.*?\n\)', raw_text, re.DOTALL)
-        if game_match:
-            game_code = game_match.group(0)
-            # Replace placeholders
-            game_code = game_code.replace("<Model:board>", board_logic)
-            game_code = game_code.replace("<Model:rules>", rules_logic)
-            return game_code
-
-    return raw_text
-
-# It is used to create the definitions dictionary
 def preprocess_definitions(raw_text):
     symbol_table = {}
-
-    # 1. Find all (define "Name" ...) patterns
-    # Looks for the word "define", a quoted name and the logic block
     pattern = r'\(define\s+"([^"]+)"\s+(.+?)\)(?=\s*\(define|\s*\(game|\s*$)'
-    # Use finditer to get all matches across the file
     matches = re.findall(pattern, raw_text, re.DOTALL)
     for match in matches:
-        name = match[0]
-        logic = match[1]
-
-        # Store in the dictionary
-        # We strip extra whitespace to keep the logic clean
-        symbol_table[name] = logic.strip()
+        symbol_table[match[0]] = match[1].strip()
     return symbol_table
 
 
-import re
-
-
-def resolve_default_option(raw_text):
-    # 1. Clean comments
+def parse_and_compile_game(raw_text):
     clean_text = re.sub(r'//.*', '', raw_text)
-    substitutions = {}
 
-    # 2. Find all option blocks and collect substitutions
-    pos = 0
-    while pos < len(clean_text):
-        match = re.search(r'\(option\b', clean_text[pos:])
-        if not match: break
-
-        start_idx = pos + match.start()
-        counter, end_idx = 0, -1
-        for i in range(start_idx, len(clean_text)):
-            if clean_text[i] == '(':
-                counter += 1
-            elif clean_text[i] == ')':
-                counter -= 1
-                if counter == 0:
-                    end_idx = i + 1
-                    break
-        if end_idx == -1: break
-
-        option_block = clean_text[start_idx:end_idx]
-        pos = end_idx
-
-        header = re.search(r'\(option\s+".*?"\s+(<.*?>)\s+args:\{(.*?)\}', option_block, re.DOTALL)
-        if header:
-            placeholder_root = header.group(1).strip("<> ")
-            labels = re.findall(r'<(.*?)>', header.group(2))
-
-            # Find the default item marked with *
-            item_match = re.search(r'\(item\s+".*?"\s+(.*?)\s+".*?"\s*\)\*', option_block, re.DOTALL)
-            if item_match:
-                raw_content = item_match.group(1).strip()
-                actual_values = re.findall(r'<(.*?)>', raw_content, re.DOTALL)
-                if not actual_values:
-                    actual_values = [raw_content]
-
-                for i in range(len(labels)):
-                    if i < len(actual_values):
-                        label = labels[i].strip()
-                        val = actual_values[i].strip()
-
-                        # RECURSIVE STRIP: Peels layers like <( ( logic ) )>
-                        changed = True
-                        while changed:
-                            original = val
-                            if val.startswith('<') and val.endswith('>'): val = val[1:-1].strip()
-                            if val.startswith('(') and val.endswith(')'): val = val[1:-1].strip()
-                            changed = (original != val)
-
-                        tag_key = f"<{placeholder_root}:{label}>"
-                        substitutions[tag_key] = val
-
-    # 3. ISOLATE the game block before applying substitutions
     game_match = re.search(r'\(\s*game\b', clean_text)
-    if not game_match:
-        return ""
+    if not game_match: return None
 
     game_start = game_match.start()
     counter = 0
@@ -212,147 +109,210 @@ def resolve_default_option(raw_text):
                 game_end = i + 1
                 break
 
-    # If isolation fails, fallback to entire text, otherwise use the game block
-    target_logic = clean_text[game_start:game_end] if game_end != -1 else clean_text[game_start:]
+    game_block_text = clean_text[game_start:game_end] if game_end != -1 else clean_text[game_start:]
 
-    # 4. Apply substitutions to the isolated game logic
-    for tag, replacement in substitutions.items():
-        parts = tag.strip("<>").split(":")
-        if len(parts) == 2:
-            root_name = re.escape(parts[0].strip())
-            label_name = re.escape(parts[1].strip())
-            # Flexible regex for < Root : Label >
-            tag_regex = rf"<\s*{root_name}\s*(?::\s*{label_name})?\s*>"
-            target_logic = re.sub(tag_regex, replacement, target_logic)
+    options = {}
+    pos = 0
+    while pos < len(clean_text):
+        opt_match = re.search(r'\(option\b', clean_text[pos:])
+        if not opt_match: break
 
-    return target_logic
+        o_start = pos + opt_match.start()
+        c, o_end = 0, -1
+        for i in range(o_start, len(clean_text)):
+            if clean_text[i] == '(':
+                c += 1
+            elif clean_text[i] == ')':
+                c -= 1
+                if c == 0:
+                    o_end = i + 1
+                    break
+        if o_end == -1: break
 
+        block = clean_text[o_start:o_end]
+        pos = o_end
 
-def parse_ludeme(tokens, symbol_table):
-    # Token is the smallest meaningful unit of the code
-    # Token are the individual words and punctuation marks.
-    # The computer cannot understand a raw string of text, so we break it down into these units first
-    token = tokens.pop(0)
-    if token == '(':
-        name = tokens.pop(0)
-        children = []
-        while tokens[0] != ')':
-            children.append(parse_ludeme(tokens, symbol_table))
-        tokens.pop(0)
+        header = re.search(r'\(option\s+".*?"\s+<(.*?)>\s+args:\{(.*?)\}', block, re.DOTALL)
+        if header:
+            opt_root = header.group(1).strip()
+            labels = re.findall(r'<(.*?)>', header.group(2))
 
-        if name in symbol_table:
-            return symbol_table[name](children)[name]
+            item_match = re.search(r'\(item\s+"[^"]+"\s+(.*)', block, re.DOTALL)
+            if item_match:
+                item_interior = item_match.group(1).strip()
 
-        return LudemeNode(name, children)
-    else:
-        return LudemeNode(token)
+                content_blocks = []
+                depth = 0
+                current_block = []
 
+                for char in item_interior:
+                    if char == '<':
+                        if depth > 0: current_block.append(char)
+                        depth += 1
+                    elif char == '>':
+                        depth -= 1
+                        if depth > 0:
+                            current_block.append(char)
+                        else:
+                            content_blocks.append("".join(current_block).strip())
+                            current_block = []
+                    else:
+                        if depth > 0: current_block.append(char)
+
+                    if depth == 0 and len(content_blocks) >= len(labels):
+                        break
+
+                if not content_blocks:
+                    content_blocks = [item_interior]
+
+                for idx, label in enumerate(labels):
+                    if idx < len(content_blocks):
+                        options[f"{opt_root}:{label.strip()}"] = content_blocks[idx].strip()
+                        if len(labels) == 1:
+                            options[opt_root] = content_blocks[idx].strip()
+
+    raw_tokens = tokenize(game_block_text)
+    compiled_tokens = []
+
+    i = 0
+    while i < len(raw_tokens):
+        if raw_tokens[i] == '<' and (i + 2) < len(raw_tokens) and raw_tokens[i + 2] == '>':
+            lookup_key = raw_tokens[i + 1].strip()
+            normalized_key = "".join(lookup_key.split())
+            normalized_options = {"".join(k.split()): v for k, v in options.items()}
+
+            if normalized_key in normalized_options:
+                replacement_text = normalized_options[normalized_key]
+                replacement_tokens = tokenize(replacement_text)
+                compiled_tokens.extend(replacement_tokens)
+            else:
+                compiled_tokens.extend(raw_tokens[i:i + 3])
+            i += 3
+        else:
+            compiled_tokens.append(raw_tokens[i])
+            i += 1
+
+    return compiled_tokens
 
 
 if __name__ == '__main__':
-    # 1. Get the raw text (the full file content)
+    # Initialized using your structural Surakarta string block layout
     full_text = """
-    (game "Cercar La Liebre" 
-    (players 2) 
-    (equipment { 
-        <Board>
-        (piece "Counter" P1 "StepToEmpty") 
-        (piece "Hare" P2 (or <Jump:hare> (if "SameTurn" (move Pass) "StepToEmpty")))
-    }) 
-    (rules 
-        (start { 
-            (place "Counter1" (union {(expand (sites Bottom)) (sites {"A3" "E3"})}))
-            (place "Hare2" (centrePoint))
-        })
-        
-        (play (forEach Piece)) 
-        
-        (end ("NoMovesLossAndLessNumPiecesPlayerLoss" P1 9))
+    (define "NumPiecesBetweenDiagonalStep"
+    (count Sites 
+        in:(forEach 
+            (intersection 
+                (sites Incident Cell of:Cell at:(if (!= (between) Off) (between) (from))) 
+                (sites Incident Cell of:Cell at:(to))
+            )
+            if:(is Occupied (site))
+        )
+    )
+)
+
+(define "ToEmptyAndBlocked"
+    (and 
+        (is Empty (to))
+        (= 2 ("NumPiecesBetweenDiagonalStep"))
+    )
+)
+
+(define "NotBlockedOrNotMaxSlide"
+    (or
+        (= (between) (to)) 
+        (!= 2 ("NumPiecesBetweenDiagonalStep"))
+    )
+)
+
+(define "ToEmptyAndNotBlocked"
+    (and 
+        (is Empty (to))
+        (!= 2 ("NumPiecesBetweenDiagonalStep"))
+    )
+)
+
+(define "QueenMove"
+    (or
+        (move Slide)
+        (move Slide Diagonal
+            (between if:(is Empty (between)))
+            (to 
+                if:("ToEmptyAndBlocked")
+                (apply if:("NotBlockedOrNotMaxSlide"))
+            )
+        )
+        #1
     )
 )
 
 //------------------------------------------------------------------------------
 
-(option "Board" <Board> args:{ <type> }
-    {
-    (item "Normal" <("AlquerqueBoard" 5 5)> "Played on a Alquerque Board.")* 
-    (item "Less Diagonal" 
-        <(board 
-            (remove 
-                (rectangle 5 5 diagonals:Alternating)
-                edges:{ 
-                { {2 0} {1 1} } 
-                { {0 2} {1 1} }
-                { {0 2} {1 3} }
-                { {1 3} {2 4} }
-                { {2 0} {3 1} }
-                { {3 1} {4 2} }
-                { {4 2} {3 3} }
-                { {3 3} {2 4} }
-                }
-            ) 
-            use:Vertex
-        )>
-        "Played on a Alquerque Board with less diagonal."
-    ) 
-    (item "No Diagonal" <(board (square 5) use:Vertex)> "Played on a Alquerque Board with no diagonal.") 
-})
-
-(option "Play Rules" <Jump> args:{ <hare> }
-    {
-    (item "No multiple hops" <"HopCapture">   "The hare can jump to capture.")* 
-    (item "Multiple hops" <("HopSequenceCapture")> "The hare can jump a sequence of pieces to capture.") 
-    }
+(game "Hex Amazons" 
+    (players 2) 
+    (equipment { 
+        (board (hex 7)) 
+        (piece "Queen" Each ("QueenMove" (then (moveAgain))))
+        (piece "Dot" Neutral)
+    }) 
+    (rules 
+        (start { 
+            (place "Queen1" {"B2" "G2" "E5" "B7"})
+            (place "Queen2" {"L12" "G12" "L7" "I9"})
+        })
+        
+        phases:{
+        (phase "Opening" P1
+            (play (forEach Piece "QueenMove"))
+            (nextPhase Mover "Playing")
+        )
+        (phase "Playing" 
+            (play 
+                (if ("SameTurn")
+                    (or
+                        (move Shoot (piece "Dot0"))
+                        (move Shoot (piece "Dot0") Diagonal
+                            (between if:(is Empty (between)))
+                            (to if:("ToEmptyAndNotBlocked"))
+                        )
+                    )
+                    (forEach Piece)
+                )
+            )
+        )
+        }
+        
+        (end ("BlockWin")) 
+    )
 )
 """
-    raw_ludii_code = full_text
+    symbols = preprocess_definitions(full_text)
+    final_tokens = parse_and_compile_game(full_text)
+    ast_root = build_ast(final_tokens, symbols)
 
-    # 1. Pre-process
-    symbols = preprocess_definitions(raw_ludii_code)
-
-    # 2. Resolve Options (Crucial for Bagh Guti)
-    merged_game_logic = resolve_default_option(raw_ludii_code)
-    print(f"DEBUG: Merged Logic Length: {len(merged_game_logic)}")  # Should be > 0
-    if len(merged_game_logic) < 50:
-        print(f"DEBUG: Merged Logic Snippet: '{merged_game_logic}'")  # Catch the '()' here
-
-    # --- STEP 3: TOKENIZE ---
-    tokens = tokenize(merged_game_logic)
-    print(f"DEBUG: Token Count: {len(tokens)}")  # Should be > 100 for a real game
-
-    # 4. Build Tree
-    ast_root = build_ast(tokens, symbols)
-
-    # --- STEP 4: DEFENSIVE VISUAL VERIFICATION ---
-    # We check if children exist before accessing index 0 to avoid IndexError
     if ast_root and hasattr(ast_root, 'children') and len(ast_root.children) > 0:
-        # In a Ludii game block, the first child is usually the game name string
-        game_name_node = ast_root.children[0]
-        game_name = game_name_node.name.strip('"')
-
+        game_name = ast_root.children[0].name.strip('"')
         print(f"--- AST for {game_name} ---")
         print(ast_root)
         print("-" * 40)
-
-        # --- STEP 5: FEATURE EXTRACTION ---
         print("--- Statistical Feature Extraction ---")
 
-        # 1. Isolate the equipment node to avoid counting rule keywords as pieces
         equipment_node = next((child for child in ast_root.children if child.name.lower() == "equipment"), ast_root)
 
-        # List of ludemes that define a board structure
-        board_ludemes = ["board", "AlquerqueBoard", "Square", "Hex", "Rectangle", "Triangular"]
+        # Complete board variants profile library
+        board_ludemes = ["board", "surakartaboard", "alquerqueboard", "square", "hex", "rectangle", "triangular",
+                         "wedge"]
 
         features = {
             "GameName": game_name,
             "PieceDiversity": count_ludeme(equipment_node, "piece"),
-            "CaptureMechanics": count_ludeme(ast_root, ["HopCapture", "HopSequenceCapture"]),
-            "DecisionComplexity": count_ludeme(ast_root, ["if", "or", "forEach", "phase", "nextPhase", "priority"]),
-            "WinningConditions": count_ludeme(ast_root, ["result", "end"]),
-            "BoardDefinition": count_ludeme(ast_root, board_ludemes) # Use the list here
+            # Multi-pattern capture dictionary catching substring patterns dynamically
+            "CaptureMechanics": count_ludeme(ast_root, ["hopcapture", "hopsequencecapture", "custodialcapture",
+                                                        "intervenecapture", "custodial", "surround", "remove",
+                                                        "slide:to", "capture", "captureall"]),
+            "DecisionComplexity": count_ludeme(ast_root, ["if", "or", "and", "foreach", "phase", "nextphase", ">="]),
+            "WinningConditions": count_ludeme(ast_root, ["result", "end", "piecetypereachwin", "byscore"]),
+            "BoardDefinition": count_ludeme(ast_root, board_ludemes)
         }
 
         for feature, value in features.items():
             print(f"{feature}: {value}")
-    else:
-        print("CRITICAL: AST was not built correctly. Root has no children.")
