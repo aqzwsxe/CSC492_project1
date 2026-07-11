@@ -54,6 +54,7 @@ def parse_txt_to_tree(file_path):
 
 
 def clean_token_name(name):
+    # Strips off common Lisp/Ludii structural formatting symbols and lowercases
     clean = name.strip('"').strip("'").strip("(").strip(")").strip("{").strip("}").strip().lower()
     if not clean or clean in ('(', ')', '{', '}'):
         return "value"
@@ -90,13 +91,11 @@ def extract_subtrees(node, mined_features):
         if parent_name == "game" and child_name not in ["players", "equipment", "rules"]:
             child_name = "gamename_literal"
 
-        # 1. Log the original specific feature (e.g., "board -> 3")
         raw_feature = f"{parent_name} -> {child_name}"
         sanitized = sanitize_feature_name(raw_feature)
         if sanitized and "->" in sanitized:
             mined_features.append(sanitized)
 
-            # 2. NEW: Log the generalized alternative if the child is a number (e.g., "board -> num")
             if child_name.isdigit():
                 gen_feature = f"{parent_name} -> num"
                 mined_features.append(sanitize_feature_name(gen_feature))
@@ -107,19 +106,75 @@ def extract_subtrees(node, mined_features):
             if grandchild_name in ('', '->'):
                 continue
 
-            # 3. Log the original specific feature (e.g., "board -> shape -> 4")
             raw_grandchild_feature = f"{parent_name} -> {child_name} -> {grandchild_name}"
             sanitized_grandchild = sanitize_feature_name(raw_grandchild_feature)
             if sanitized_grandchild and "->" in sanitized_grandchild:
                 mined_features.append(sanitized_grandchild)
 
-                # 4. NEW: Log the generalized alternative if the grandchild is a number (e.g., "board -> shape -> num")
                 if grandchild_name.isdigit():
                     gen_grandchild = f"{parent_name} -> {child_name} -> num"
                     mined_features.append(sanitize_feature_name(gen_grandchild))
 
     for child in node.children:
         extract_subtrees(child, mined_features)
+
+
+# =====================================================================
+# UPDATED HORIZONTAL RELATION EXTRACTION (KEYWORD MATCHING & GROUPING)
+# =====================================================================
+def extract_victory_siblings(root_node, mined_features):
+    """
+    Traverses the tree to find raw Ludii terminal markers ('end', 'result', or 'win').
+    Collects ALL horizontal siblings under that parent, groups them into a single
+    cohesive structural feature string, and logs the parent block context.
+    """
+    if not root_node:
+        return
+
+    def traverse(node, parent=None):
+        if not node:
+            return
+
+        node_name = clean_token_name(node.name)
+
+        # Explicit target matching for your chosen keywords
+        if node_name in ['end', 'result', 'win']:
+            if parent:
+                parent_name = clean_token_name(parent.name)
+
+                if parent_name not in ('', '->', 'value'):
+                    mined_features.append(f"victory_parent::{parent_name}")
+
+                # 1. Collect all valid sibling names under this parent container
+                sibling_names = []
+                for sibling in parent.children:
+                    sibling_name = clean_token_name(sibling.name)
+                    if sibling_name in ('', '->', 'value'):
+                        continue
+                    sibling_names.append(sibling_name)
+
+                # 2. Group them horizontally into a single structured feature string
+                if sibling_names:
+                    # Sorting ensures that the same set of siblings always produces the exact same feature column
+                    sorted_siblings = sorted(list(set(sibling_names)))
+                    grouped_siblings_str = " -> ".join(sorted_siblings)
+
+                    # Log the complete horizontal context block
+                    mined_features.append(f"victory_siblings_group::{grouped_siblings_str}")
+
+                    # Log the parent-to-group combination correctly
+                    if parent_name not in ('', '->', 'value'):
+                        pair_feat = f"victory_block_layout::{parent_name}::({grouped_siblings_str})"
+
+                        # Correct assignment order
+                        sanitized_layout = sanitize_feature_name(pair_feat)
+                        mined_features.append(sanitized_layout)
+                        print(sanitized_layout)
+
+        for child in node.children:
+            traverse(child, node)
+
+    traverse(root_node, None)
 
 def mine_all_games(input_folder, min_frequency=2):
     global_feature_counter = Counter()
@@ -139,8 +194,11 @@ def mine_all_games(input_folder, min_frequency=2):
                 tree_root = parse_txt_to_tree(file_path)
 
                 local_features = []
+                # Mine original subtrees
                 extract_subtrees(tree_root, local_features)
-
+                # Mine updated parent/sibling structural rules
+                extract_victory_siblings(tree_root, local_features)
+                print(local_features)
                 unique_local_features = {f for f in local_features if f and f != "->"}
 
                 for feat in unique_local_features:
@@ -148,9 +206,6 @@ def mine_all_games(input_folder, min_frequency=2):
 
                 game_features_map[game_unique_key] = unique_local_features
 
-    # =====================================================================
-    # MODIFIED: Removed 'and "->" in feat' to allow single node names
-    # =====================================================================
     valid_dictionary = [feat for feat, count in global_feature_counter.items()
                         if count >= min_frequency and len(feat.strip()) > 0]
 
@@ -182,12 +237,36 @@ def generate_ml_matrix(valid_dictionary, game_features_map, output_csv_path):
     print(f"[SUCCESS] Machine learning training matrix compiled at: {output_csv_path}")
 
 
+def generate_ml_matrix_with_targets(valid_dictionary, game_features_map, output_csv_path):
+    headers = ["GamePath", "target_class"] + valid_dictionary
+
+    print(f"\nCompiling dynamic self-contained matrix with explicit leaf class targets...")
+    with open(output_csv_path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+
+        for game_path, active_features in game_features_map.items():
+            path_parts = game_path.split('/')
+            target_class = "/".join(path_parts[:-1]) if len(path_parts) > 1 else path_parts[0]
+
+            row = [game_path, target_class]
+            for feature in valid_dictionary:
+                row.append(1 if feature in active_features else 0)
+
+            writer.writerow(row)
+
+    print(f"[SUCCESS] Unified self-contained matrix exported to: {output_csv_path}")
+
+
 if __name__ == "__main__":
     AST_TEXT_FOLDER = "parsed_asts"
-    OUTPUT_MATRIX = "mined_features_matrix.csv"
+    OUTPUT_MATRIX = "my_version_mined_features_matrix.csv"
+    UPDATED_MATRIX = "my_version_mined_features_matrix_with_targets.csv"
 
     if not os.path.exists(AST_TEXT_FOLDER):
         print(f"Error: Folder '{AST_TEXT_FOLDER}' not found. Please run your parser first.")
     else:
         feature_vocabulary, game_maps = mine_all_games(AST_TEXT_FOLDER, min_frequency=2)
+
         generate_ml_matrix(feature_vocabulary, game_maps, OUTPUT_MATRIX)
+        generate_ml_matrix_with_targets(feature_vocabulary, game_maps, UPDATED_MATRIX)
